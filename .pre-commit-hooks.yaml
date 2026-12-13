@@ -1,0 +1,7 @@
+- id: glsec
+  name: glsec (GitLab CI security scan)
+  description: Scan .gitlab-ci.yml for CI/CD security issues, with glsec installed from PyPI
+  entry: glsec
+  language: python
+  files: '(^|/)\.gitlab-ci\.yml$'
+  pass_filenames: true

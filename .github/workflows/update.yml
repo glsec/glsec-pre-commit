@@ -1,0 +1,77 @@
+name: Update
+
+# Tags the latest glsec version on PyPI once a day, or right away when run by
+# hand after a release. Every file of that version must carry glsec's own PyPI
+# attestation, and the hook is installed and tested before setup.py changes.
+# The commit goes through the contents API, so GitHub signs it and no git
+# credentials are kept in the checkout. Tags are never moved: a ruleset blocks
+# updating or deleting them.
+
+on:
+  schedule:
+    - cron: "37 6 * * *"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: glsec version on PyPI (default the latest)
+        required: false
+
+permissions: {}
+
+concurrency:
+  group: update
+  cancel-in-progress: false
+
+jobs:
+  update:
+    name: Update
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # commit setup.py and create the tag
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Write setup.py
+        id: update
+        env:
+          VERSION: ${{ inputs.version }}
+        run: echo "version=$(scripts/update.sh "$VERSION")" >> "$GITHUB_OUTPUT"
+
+      - name: Check for the tag
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          VERSION: ${{ steps.update.outputs.version }}
+        run: |
+          if gh api "repos/$REPO/git/ref/tags/v$VERSION" >/dev/null 2>&1; then
+            echo "missing=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "missing=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install and test
+        if: steps.tag.outputs.missing == 'true'
+        run: scripts/test.sh
+
+      - name: Commit and tag
+        if: steps.tag.outputs.missing == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          VERSION: ${{ steps.update.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [ -n "$(git status --porcelain setup.py)" ]; then
+            sha=$(gh api "repos/$REPO/contents/setup.py" --jq .sha)
+            commit=$(gh api -X PUT "repos/$REPO/contents/setup.py" \
+              -f message="glsec $VERSION" \
+              -f content="$(base64 < setup.py | tr -d '\n')" \
+              -f sha="$sha" --jq .commit.sha)
+          else
+            commit=$(git rev-parse HEAD)
+          fi
+          gh api "repos/$REPO/git/refs" -f ref="refs/tags/v$VERSION" -f sha="$commit" --jq .ref
